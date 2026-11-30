@@ -2887,7 +2887,7 @@ dependencies = [
 
 [[package]]
 name = "iurevoz"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2904,6 +2904,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "global-hotkey",
+ "image",
  "iurefficient-connect",
  "keyring",
  "ksni",

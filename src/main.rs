@@ -19,6 +19,7 @@ mod detector;
 mod entrenamiento;
 mod escribir;
 mod escritorio;
+mod iconos;
 mod iure;
 mod llm_local;
 mod mcp_voz;
@@ -38,6 +39,7 @@ mod suite;
 mod teclas;
 mod ui;
 mod vigilia;
+mod vitrina;
 mod voz;
 
 use std::time::Instant;

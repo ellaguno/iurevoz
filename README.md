@@ -122,6 +122,8 @@ target/release/iurevoz decir "hola" --voz piper-claude  # voz local
 - **Ícono en la barra superior** (extensión AppIndicator de Ubuntu): gris inactivo, verde esperando «oye compu», rojo dictando y azul escuchando una instrucción. Su menú muestra la ventana, empieza o detiene el dictado, enciende o apaga «oye compu» y sale. Con el ícono, cerrar la ventana la quita y IureVoz sigue en la barra, como IureDav; «Mostrar IureVoz» (o abrirlo otra vez desde el menú) crea la ventana de nuevo con todo lo dictado. En Wayland una ventana no se puede esconder, por eso se destruye y se vuelve a crear.
 - *Ajustes → Inicio* abre IureVoz al iniciar la sesión solo con su ícono, sin ventana (`~/.config/autostart`, con `--autoarranque`; si ya hay uno abierto no hace nada). Sin la extensión de indicadores la ventana se abre a los 5 s.
 - *Ajustes → Registro* guarda un log de diagnóstico en `~/.local/state/iurevoz/iurevoz.log` (permisos 0600; pasa a `.log.1` al llegar a 5 MB). Incluye lo dictado y no sale del equipo; vale desde el siguiente arranque. Sirve aunque la app se abra desde el menú.
+- **Apps** (pie de la ventana): la versión de IureVoz y las demás apps de Iurefficient, con «Abrir» o «Instalar» (por iureapps).
+- `IUREVOZ_CAPTURA=/ruta.png` guarda una captura de la ventana y la cierra (`IUREVOZ_PANEL=apps|ajustes` abre ese panel antes); sirve para revisar la interfaz sin herramientas del sistema, que en Wayland no capturan.
 - `IUREVOZ_LOG=1` imprime lo que entrega el ASR, las frases, correcciones y estados en la terminal. `IUREVOZ_GRABAR=1` guarda el audio de cada dictado en `~/.local/share/iurevoz/depuracion/` (solo local).
 
 ## Arquitectura (Rust)

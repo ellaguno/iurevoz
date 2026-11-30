@@ -53,6 +53,12 @@ pub struct App {
     descarga: Option<(String, f32)>,
     atajos: std::collections::HashMap<String, String>,
     ajustes: bool,
+    /// Panel «Apps»: versión y las demás apps de Iurefficient, con dónde está instalada cada una
+    /// (se busca al abrir el panel).
+    apps: Option<Vec<Option<std::path::PathBuf>>>,
+    /// `IUREVOZ_CAPTURA=<archivo.png>`: guarda una captura de la ventana y la cierra (para revisar
+    /// la interfaz; `IUREVOZ_PANEL=apps|ajustes` abre ese panel antes). Cuadros que faltan.
+    captura: Option<(std::path::PathBuf, u32)>,
     glosario: String,
     portal: Option<Portal>,
     voz: Option<Voz>,
@@ -90,6 +96,8 @@ impl App {
             descarga: None,
             atajos: Default::default(),
             ajustes: false,
+            apps: None,
+            captura: std::env::var_os("IUREVOZ_CAPTURA").map(|p| (p.into(), 30)),
             glosario,
             portal,
             voz,
@@ -222,15 +230,7 @@ impl App {
 
     fn barra(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let (texto, color) = if self.grabando() {
-                ("■  Detener", Color32::from_rgb(200, 60, 60))
-            } else {
-                ("●  Dictar", Color32::from_rgb(40, 120, 200))
-            };
-            let boton = egui::Button::new(RichText::new(texto).size(18.0).color(Color32::WHITE))
-                .fill(color)
-                .min_size(egui::vec2(140.0, 40.0));
-            if ui.add_enabled(self.listo, boton).clicked() {
+            if boton_dictar(ui, self.grabando(), self.listo).clicked() {
                 self.alternar();
             }
             let escuchando = self.ctl.estado.modo_comando.load(Ordering::Relaxed);
@@ -240,11 +240,13 @@ impl App {
                 self.ctl.enviar(Control::Comando);
             }
             let vigilando = self.cfg.escucha.siempre;
-            let b = egui::Button::new(RichText::new("👂").size(18.0))
-                .selected(vigilando)
-                .min_size(egui::vec2(40.0, 40.0));
+            let b = egui::Button::new("").selected(vigilando).min_size(egui::vec2(40.0, 40.0));
             let ayuda = format!("Siempre escuchando: di «{}» para dar una instrucción", self.cfg.escucha.palabra);
-            if ui.add_enabled(self.listo, b).on_hover_text(ayuda).clicked() {
+            let r = ui.add_enabled(self.listo, b);
+            let color = ui.style().interact_selectable(&r, vigilando).fg_stroke.color;
+            let color = if self.listo { color } else { color.gamma_multiply(0.5) };
+            crate::iconos::pintar(ui.painter(), egui::Rect::from_center_size(r.rect.center(), egui::vec2(24.0, 24.0)), crate::iconos::Icono::Escucha, color);
+            if r.on_hover_text(ayuda).clicked() {
                 self.cfg.escucha.siempre = !vigilando;
                 self.ctl.enviar(Control::Vigilia(self.cfg.escucha.siempre));
                 self.aplicar_config();
@@ -691,6 +693,106 @@ impl App {
         });
     }
 
+    fn capturar(&mut self, ctx: &egui::Context) {
+        if self.captura.as_ref().is_some_and(|(_, f)| *f == 30) {
+            match std::env::var("IUREVOZ_PANEL").as_deref() {
+                Ok("apps") => self.abrir_apps(true),
+                Ok("ajustes") => self.ajustes = true,
+                _ => {}
+            }
+        }
+        let Some((ruta, faltan)) = self.captura.as_mut() else { return };
+        if *faltan == 0 {
+            if CAPTURADA.load(Ordering::Relaxed) {
+                crate::bandeja::SALIENDO.store(true, Ordering::Relaxed);
+                salir();
+            }
+            ctx.request_repaint();
+            return;
+        }
+        *faltan -= 1;
+        ctx.request_repaint();
+        if *faltan == 0 {
+            let ruta = ruta.clone();
+            ctx.request_screenshot(move |img| {
+                let [w, h] = img.size;
+                let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+                match image::save_buffer(&ruta, &rgba, w as u32, h as u32, image::ColorType::Rgba8) {
+                    Ok(()) => eprintln!("captura en {}", ruta.display()),
+                    Err(e) => eprintln!("no pude guardar la captura: {e}"),
+                }
+                CAPTURADA.store(true, Ordering::Relaxed);
+            });
+        }
+    }
+
+    /// Abre (buscando qué está instalado) o cierra el panel «Apps»; cierra Ajustes.
+    fn abrir_apps(&mut self, abrir: bool) {
+        self.apps = abrir.then(|| crate::vitrina::APPS.iter().map(|a| a.ruta()).collect());
+        if abrir {
+            self.ajustes = false;
+        }
+    }
+
+    fn panel_apps(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("IureVoz {}", env!("CARGO_PKG_VERSION"))).strong());
+            ui.hyperlink_to("Novedades", crate::vitrina::url_novedades());
+            ui.label(RichText::new("·").weak());
+            ui.hyperlink_to("Código", "https://github.com/ellaguno/iurevoz");
+            ui.label(RichText::new("· Apache-2.0").small().weak());
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new("Más apps de Iurefficient").strong());
+        ui.label(RichText::new("Trabajan juntas: IureVoz las usa cuando se lo pides.").small().weak());
+        ui.add_space(4.0);
+        let rutas = self.apps.clone().unwrap_or_default();
+        let mut error = None;
+        for (a, ruta) in crate::vitrina::APPS.iter().zip(&rutas) {
+            ui.horizontal(|ui| {
+                crate::iconos::suelto(ui, a.icono, 28.0);
+                ui.add_space(4.0);
+                // el texto toma lo que sobra junto al botón
+                let ancho = (ui.available_width() - 90.0).max(160.0);
+                ui.allocate_ui(egui::vec2(ancho, 0.0), |ui| {
+                    ui.set_width(ancho);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(a.nombre).strong());
+                            ui.label(RichText::new(a.lema).small().weak());
+                        });
+                        ui.add(egui::Label::new(RichText::new(a.descripcion).small()).wrap());
+                    });
+                });
+                let r = if ruta.is_some() {
+                    ui.button("Abrir").on_hover_text(ruta.as_ref().map(|p| p.display().to_string()).unwrap_or_default()).clicked().then(|| a.abrir())
+                } else {
+                    let ayuda = if crate::vitrina::iureapps().is_some() { "Abre iureapps para instalarla" } else { "Descarga iureapps, que instala y actualiza las apps de la suite" };
+                    ui.button("Instalar").on_hover_text(ayuda).clicked().then(crate::vitrina::instalar)
+                };
+                if let Some(Err(e)) = r {
+                    error = Some(format!("{e:#}"));
+                }
+            });
+            ui.add_space(6.0);
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Todas se instalan y actualizan con iureapps.").small().weak());
+            let r = if crate::vitrina::iureapps().is_some() {
+                ui.small_button("Abrir iureapps").clicked().then(crate::vitrina::instalar)
+            } else {
+                ui.small_button("Descargar iureapps").clicked().then(|| crate::plataforma::abrir(crate::vitrina::URL_IUREAPPS))
+            };
+            if let Some(Err(e)) = r {
+                error = Some(format!("{e:#}"));
+            }
+        });
+        if error.is_some() {
+            self.error = error;
+        }
+    }
+
     fn panel_suite(&mut self, ui: &mut egui::Ui) {
         let verde = Color32::from_rgb(60, 160, 60);
         egui::CollapsingHeader::new(RichText::new("Iurefficient").strong()).default_open(false).show(ui, |ui| {
@@ -902,6 +1004,7 @@ impl eframe::App for App {
     // corre aunque la ventana esté escondida (en Windows se esconde en vez de destruirse)
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.procesar_eventos();
+        self.capturar(ctx);
         #[cfg(windows)]
         {
             // con el ícono, cerrar la esconde: IureVoz sigue escuchando
@@ -960,8 +1063,27 @@ impl eframe::App for App {
                     self.frases.clear();
                     self.parcial.clear();
                 }
-                ui.toggle_value(&mut self.ajustes, "Ajustes");
+                if ui.toggle_value(&mut self.ajustes, "Ajustes").clicked() && self.ajustes {
+                    self.apps = None;
+                }
+                let mut ver_apps = self.apps.is_some();
+                if ui.toggle_value(&mut ver_apps, "Apps").on_hover_text("Versión y las demás apps de Iurefficient").clicked() {
+                    self.abrir_apps(ver_apps);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let v = ui.add(egui::Label::new(RichText::new(format!("IureVoz {}", env!("CARGO_PKG_VERSION"))).small().weak()).sense(egui::Sense::click()));
+                    if v.on_hover_text("Versión y apps de Iurefficient").clicked() {
+                        self.abrir_apps(self.apps.is_none());
+                    }
+                });
             });
+            if self.apps.is_some() {
+                ui.separator();
+                let alto = ui.ctx().content_rect().height() * 0.65;
+                egui::ScrollArea::vertical().id_salt("apps").max_height(alto).auto_shrink([false, true]).show(ui, |ui| {
+                    self.panel_apps(ui);
+                });
+            }
             if self.ajustes {
                 ui.separator();
                 // con muchas opciones el panel no cabe en ventanas chicas: se desplaza
@@ -986,6 +1108,43 @@ impl eframe::App for App {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
         }
     }
+}
+
+/// La captura de `IUREVOZ_CAPTURA` ya se guardó: hay que salir.
+static CAPTURADA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Botón de dictar: micrófono con renglones (dictado) o cuadro (detener), en blanco.
+fn boton_dictar(ui: &mut egui::Ui, grabando: bool, activo: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(140.0, 40.0), if activo { egui::Sense::click() } else { egui::Sense::hover() });
+    let resp = resp.on_hover_text(if grabando { "Detener el dictado (F9)" } else { "Dictar en la ventana activa (F9)" });
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let base = if grabando { Color32::from_rgb(200, 60, 60) } else { Color32::from_rgb(40, 120, 200) };
+    let fondo = if !activo {
+        base.gamma_multiply(0.45)
+    } else if resp.is_pointer_button_down_on() {
+        base.gamma_multiply(0.8)
+    } else if resp.hovered() {
+        base.lerp_to_gamma(Color32::WHITE, 0.12)
+    } else {
+        base
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 6.0, fondo);
+    if resp.has_focus() {
+        p.rect_stroke(rect.shrink(1.5), 6.0, egui::Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside);
+    }
+    let blanco = Color32::WHITE;
+    let c = egui::pos2(rect.left() + 28.0, rect.center().y);
+    if grabando {
+        p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(14.0, 14.0)), 2.0, blanco);
+    } else {
+        crate::iconos::pintar(p, egui::Rect::from_center_size(c, egui::vec2(26.0, 26.0)), crate::iconos::Icono::Dictado, blanco);
+    }
+    let texto = if grabando { "Detener" } else { "Dictar" };
+    p.text(egui::pos2(rect.left() + 50.0, rect.center().y), egui::Align2::LEFT_CENTER, texto, egui::FontId::proportional(18.0), blanco);
+    resp
 }
 
 /// Construye todo y abre la ventana.

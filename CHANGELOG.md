@@ -3,6 +3,22 @@
 Versiones de IureVoz. El flujo `.github/workflows/release.yml` toma las notas de la
 sección `## vX.Y.Z` al subir la etiqueta.
 
+## v0.6.0 — 2026-11-30
+
+### Agregado
+- **Panel «Apps»** (pie de la ventana): la versión de IureVoz con enlaces a sus novedades y
+  al código, y las demás apps de Iurefficient (IureDesk, IureEditor, IureTranscribe,
+  IureOCR, IureDav, IureProject) con lo que IureVoz hace con cada una: «Abrir» si está
+  instalada o «Instalar» con iureapps (o su descarga, si no está). La versión también se
+  ve siempre en la esquina del pie.
+- `IUREVOZ_CAPTURA=<archivo.png>` guarda una captura de la ventana y la cierra
+  (`IUREVOZ_PANEL=apps|ajustes` abre ese panel antes), para revisar la interfaz.
+
+### Cambiado
+- **Íconos monocromos dibujados con trazos**: el botón de dictar lleva un micrófono con
+  renglones en vez del punto de grabar, y «siempre escuchando» unas ondas en vez de la
+  oreja, que en Linux salía a color. Se ven igual en todos los sistemas.
+
 ## v0.5.1 — 2026-11-30
 
 ### Corregido
