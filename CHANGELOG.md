@@ -3,6 +3,14 @@
 Versiones de IureVoz. El flujo `.github/workflows/release.yml` toma las notas de la
 sección `## vX.Y.Z` al subir la etiqueta.
 
+## v0.5.1 — 2026-11-30
+
+### Corregido
+- **Contactos mal oídos**: si el reconocedor cambia letras de un nombre («Juan Ramón
+  Cepeda» por «Zepeda»), la búsqueda de contactos de IureDesk prueba cada palabra y sus
+  variantes que suenan igual (c/z/s, v/b, h muda, ll/y) y se queda con los contactos cuyo
+  nombre suena como lo dicho. Al dictar un correo se usa la primera ficha que tenga correo.
+
 ## v0.5.0 — 2026-11-26
 
 ### Agregado

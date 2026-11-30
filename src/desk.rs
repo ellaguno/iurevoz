@@ -150,12 +150,115 @@ pub fn llamar(nombre: &str, a: &Value, confirmar: &dyn Fn(&str) -> bool) -> Resu
     if ESCRITURAS.contains(&nombre) && !confirmar(&describir(nombre, a)) {
         return Ok("el usuario no lo permitió".into());
     }
-    let r = mcp(nombre, a.clone())?;
+    let r = match (nombre, a["q"].as_str()) {
+        // el reconocedor cambia letras de los apellidos («Cepeda» por «Zepeda»)
+        ("buscar_contacto", Some(q)) => buscar_contacto(q, a["limit"].as_u64().unwrap_or(10))?,
+        _ => mcp(nombre, a.clone())?,
+    };
     let texto = match r {
         Value::String(s) => s,
         v => v.to_string(),
     };
     Ok(texto.chars().take(6000).collect())
+}
+
+/// Cómo suena una palabra en español de México: «Zepeda», «Cepeda» y «Sepeda» son lo mismo;
+/// también v/b, h muda, ll/y, «qu»/«k» y «ge», «gi» con «je», «ji».
+fn fonetico(t: &str) -> String {
+    let plano: String = t
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' => 'a',
+            'é' | 'è' | 'ë' => 'e',
+            'í' | 'ì' | 'ï' => 'i',
+            'ó' | 'ò' | 'ö' => 'o',
+            'ú' | 'ù' | 'ü' => 'u',
+            c => c,
+        })
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+    let v: Vec<char> = plano.replace("ch", "ĉ").replace("ll", "y").replace("qu", "k").chars().collect();
+    let mut out = String::new();
+    for (i, &c) in v.iter().enumerate() {
+        let sig = v.get(i + 1).copied();
+        let suave = matches!(sig, Some('e' | 'i'));
+        match c {
+            'c' if suave => out.push('s'),
+            'c' => out.push('k'),
+            'z' => out.push('s'),
+            'v' => out.push('b'),
+            'g' if suave => out.push('j'),
+            'h' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// ¿Qué tan lejos está el nombre dicho del de un contacto? `None` si alguna palabra dicha no
+/// se parece a ninguna del contacto.
+fn lejania(dicho: &str, contacto: &str) -> Option<usize> {
+    let del: Vec<Vec<char>> = fonetico(contacto).split_whitespace().map(|w| w.chars().collect()).collect();
+    let mut total = 0;
+    for w in fonetico(dicho).split_whitespace().filter(|w| w.chars().count() >= 3) {
+        let w: Vec<char> = w.chars().collect();
+        let tope = (w.len() / 4).max(1);
+        let d = del.iter().map(|c| crate::puntuacion::distancia(&w, c)).min()?;
+        if d > tope {
+            return None;
+        }
+        total += d;
+    }
+    Some(total)
+}
+
+/// Variantes de una palabra que suenan igual (para buscar «Zepeda» si se oyó «Cepeda»).
+fn variantes(w: &str) -> Vec<String> {
+    let mut v = vec![w.to_string()];
+    for (a, b) in [("c", "z"), ("z", "c"), ("s", "z"), ("z", "s"), ("c", "s"), ("s", "c"), ("v", "b"), ("b", "v"), ("y", "ll"), ("ll", "y")] {
+        if w.contains(a) {
+            v.push(w.replacen(a, b, 1));
+        }
+    }
+    if let Some(r) = w.strip_prefix('h') {
+        v.push(r.to_string());
+    } else {
+        v.push(format!("h{w}"));
+    }
+    v.dedup();
+    v
+}
+
+/// `buscar_contacto` de IureDesk, tolerante a lo que oye mal el reconocedor: si el nombre
+/// completo no aparece, busca cada palabra (y sus variantes que suenan igual) y se queda con
+/// los contactos cuyo nombre suena como lo dicho.
+fn buscar_contacto(q: &str, limite: u64) -> Result<Value> {
+    let r = mcp("buscar_contacto", json!({"q": q, "limit": limite}))?;
+    if r["count"].as_u64().unwrap_or(0) > 0 {
+        return Ok(r);
+    }
+    let mut vistos = std::collections::HashSet::new();
+    let mut candidatos: Vec<(usize, Value)> = Vec::new();
+    // primero las palabras largas (apellidos): son las que menos contactos traen
+    let mut palabras: Vec<&str> = q.split_whitespace().filter(|w| w.chars().count() >= 3).collect();
+    palabras.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+    for w in palabras.iter().take(3) {
+        for var in variantes(&w.to_lowercase()) {
+            let r = mcp("buscar_contacto", json!({"q": var, "limit": 50}))?;
+            for c in r["contacts"].as_array().into_iter().flatten() {
+                if !vistos.insert(c["id"].to_string()) {
+                    continue;
+                }
+                if let Some(d) = lejania(q, c["name"].as_str().unwrap_or("")) {
+                    candidatos.push((d, c.clone()));
+                }
+            }
+        }
+    }
+    candidatos.sort_by_key(|(d, _)| *d);
+    let lista: Vec<Value> = candidatos.into_iter().take(limite.max(1) as usize).map(|(_, c)| c).collect();
+    Ok(json!({"count": lista.len(), "contacts": lista, "aproximado": !lista.is_empty()}))
 }
 
 /// Destinatarios: los correos se quedan; cada nombre se busca en los contactos de IureDesk.
@@ -167,8 +270,10 @@ fn resolver_destinatarios(para: &str) -> Result<(Vec<String>, Vec<String>)> {
             correos.push(parte.replace(' ', ""));
             continue;
         }
-        let r = mcp("buscar_contacto", json!({"q": parte, "limit": 3}))?;
-        let c = &r["contacts"][0];
+        let r = buscar_contacto(parte, 5)?;
+        // la primera ficha con correo (puede haber varias de la misma persona)
+        let fichas = r["contacts"].as_array().cloned().unwrap_or_default();
+        let c = fichas.iter().find(|c| c["emails"][0]["value"].is_string()).or(fichas.first()).cloned().unwrap_or(Value::Null);
         match c["emails"][0]["value"].as_str() {
             Some(e) => {
                 correos.push(e.to_string());
@@ -284,6 +389,19 @@ mod pruebas {
     }
 
     #[test]
+    fn nombres_que_suenan_igual() {
+        assert_eq!(fonetico("Zepeda"), fonetico("Cepeda"));
+        assert_eq!(fonetico("Juan Ramón"), fonetico("juan ramon"));
+        assert_eq!(fonetico("Hernández"), fonetico("Ernandes"));
+        assert_eq!(fonetico("Villa"), fonetico("Biya"));
+        assert_eq!(lejania("Juan Ramón Cepeda", "Juan Ramón Zepeda"), Some(0));
+        assert_eq!(lejania("Juan Cepeda", "Juan Ramón Zepeda"), Some(0));
+        assert!(lejania("Juan Ramón Cepeda", "Juan Ramón Pérez").is_none());
+        assert!(lejania("Ana López", "Adriana Romero").is_none());
+        assert!(variantes("cepeda").contains(&"zepeda".to_string()));
+    }
+
+    #[test]
     fn enrutamiento() {
         assert!(es_de_iuredesk("dicta un correo para Ana López"));
         assert!(es_de_iuredesk("¿tengo correos de Pérez?"));
@@ -304,5 +422,9 @@ mod pruebas {
         assert!(nombres.contains(&"buscar_correo") && nombres.contains(&"crear_borrador"));
         let r = llamar("agenda", &json!({}), &|_| false).unwrap();
         println!("{}", r.chars().take(300).collect::<String>());
+        // el reconocedor oye «Cepeda»: debe encontrar a Zepeda
+        let r = buscar_contacto("Juan Ramón Cepeda", 3).unwrap();
+        println!("{r}");
+        assert!(r["contacts"][0]["name"].as_str().unwrap_or("").contains("Zepeda"), "{r}");
     }
 }
