@@ -480,10 +480,27 @@ pub fn hora_fecha() -> String {
 #[cfg(not(target_os = "linux"))]
 pub use crate::plataforma::seleccion;
 
+/// Archivos copiados en el explorador (`text/uri-list` del portapapeles).
+#[cfg(target_os = "linux")]
+pub fn archivos_copiados() -> Result<String> {
+    wl_paste(&[&["--no-newline", "--type", "text/uri-list"][..]]).context("no hay archivos copiados")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn archivos_copiados() -> Result<String> {
+    bail!("no hay archivos copiados")
+}
+
 /// Texto seleccionado (selección primaria); si no hay, el portapapeles.
 #[cfg(target_os = "linux")]
 pub fn seleccion() -> Result<String> {
-    for args in [&["--primary", "--no-newline"][..], &["--no-newline"][..]] {
+    wl_paste(&[&["--primary", "--no-newline"][..], &["--no-newline"][..]])
+}
+
+/// Lo primero que devuelva `wl-paste` con alguno de los juegos de argumentos.
+#[cfg(target_os = "linux")]
+fn wl_paste(intentos: &[&[&str]]) -> Result<String> {
+    for args in intentos.iter().copied() {
         let mut hijo = Command::new("wl-paste").args(args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("falta wl-paste")?;
         let t = std::time::Instant::now();
         // wl-paste puede quedarse esperando si nadie ofrece la selección

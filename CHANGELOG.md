@@ -3,6 +3,24 @@
 Versiones de IureVoz. El flujo `.github/workflows/release.yml` toma las notas de la
 sección `## vX.Y.Z` al subir la etiqueta.
 
+## v0.7.0 — 2026-12-04
+
+### Agregado
+- **Leer archivos en voz alta**: «léeme el contrato de Zepeda» busca el archivo en IureDav,
+  Documentos, Descargas y Escritorio, también por cómo suena el nombre («Cepeda» encuentra
+  «Zepeda»); si hay varios pregunta cuál. «Léeme el que copié» toma el archivo copiado en el
+  explorador (Linux). Anuncia páginas y duración antes de empezar.
+- PDF sin IureOCR (con pdf-extract), Word `.docx` y `.odt`, además de texto plano. En PDF se
+  puede pedir un rango de páginas.
+- **Pausar y retomar**: «cállate» (o «pausa») detiene la lectura en la oración en curso y
+  «sigue leyendo» o «continúa» la retoma desde ahí, sin pasar por el modelo.
+
+### Cambiado
+- La lectura de archivos ya no se corta a los 6000 caracteres (hasta ~300 páginas) y une las
+  líneas cortadas y las palabras partidas con guion de los PDF para leer de corrido.
+- La lectura empieza después de la respuesta del asistente; antes, «Listo, te lo leo» se oía
+  al terminar el documento. Vale también para leer la selección y las páginas web.
+
 ## v0.6.0 — 2026-11-30
 
 ### Agregado

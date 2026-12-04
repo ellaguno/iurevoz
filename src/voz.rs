@@ -1,8 +1,8 @@
 //! Síntesis de voz local (TTS) con sherpa-onnx y reproducción con cpal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
@@ -249,6 +249,8 @@ enum Orden {
     /// Texto y la «generación» en que se pidió: callar sube la generación y así se
     /// descarta todo lo que estaba en cola, no solo la frase en curso.
     Decir(String, u64),
+    /// Seguir con la lectura en curso (las oraciones que faltan de `Voz::lectura`).
+    Leer(u64),
     Pitido,
     Configurar { voz: String, velocidad: f32 },
 }
@@ -264,6 +266,35 @@ pub struct Voz {
     /// Lo último que se mandó a decir: si el micrófono oye «silencio» y la app lo estaba
     /// diciendo, no es el usuario pidiendo que calle.
     pub dicho: Arc<std::sync::Mutex<String>>,
+    /// Lectura larga (un archivo, una página): las oraciones que faltan. Callar la deja en la
+    /// oración que iba y «sigue leyendo» la retoma desde ahí.
+    lectura: Arc<Mutex<VecDeque<String>>>,
+    /// La lectura espera a que se diga la respuesta del asistente para empezar.
+    lectura_lista: Arc<AtomicBool>,
+}
+
+/// Carga el sintetizador si hace falta (bajando la voz la primera vez). `false` si no se pudo.
+fn asegurar(sint: &mut Option<Sintetizador>, clave: &str, vel: f32, avisar: &impl Fn(String)) -> bool {
+    if sint.is_some() {
+        return true;
+    }
+    if let Some(m) = falta(clave) {
+        avisar(format!("Descargando la voz {m}…"));
+        if let Err(e) = descargar(clave, |_| {}) {
+            avisar(format!("no pude bajar la voz: {e:#}"));
+            return false;
+        }
+    }
+    match Sintetizador::cargar(clave, vel) {
+        Ok(s) => {
+            *sint = Some(s);
+            true
+        }
+        Err(e) => {
+            avisar(format!("voz: {e:#}"));
+            false
+        }
+    }
 }
 
 impl Voz {
@@ -272,7 +303,10 @@ impl Voz {
         let hablando = Arc::new(AtomicBool::new(false));
         let callar = Arc::new(AtomicBool::new(false));
         let generacion = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let dicho: Arc<Mutex<String>> = Default::default();
+        let lectura: Arc<Mutex<VecDeque<String>>> = Default::default();
         let (h, c, gen_hilo) = (hablando.clone(), callar.clone(), generacion.clone());
+        let (dicho_hilo, lectura_hilo) = (dicho.clone(), lectura.clone());
         std::thread::Builder::new()
             .name("voz".into())
             .spawn(move || {
@@ -307,21 +341,8 @@ impl Voz {
                             if g != gen_hilo.load(Ordering::Relaxed) {
                                 continue; // se pidió callar después de encolarlo
                             }
-                            if sint.is_none() {
-                                if let Some(m) = falta(&clave) {
-                                    avisar(format!("Descargando la voz {m}…"));
-                                    if let Err(e) = descargar(&clave, |_| {}) {
-                                        avisar(format!("no pude bajar la voz: {e:#}"));
-                                        continue;
-                                    }
-                                }
-                                match Sintetizador::cargar(&clave, vel) {
-                                    Ok(s) => sint = Some(s),
-                                    Err(e) => {
-                                        avisar(format!("voz: {e:#}"));
-                                        continue;
-                                    }
-                                }
+                            if !asegurar(&mut sint, &clave, vel, &avisar) {
+                                continue;
                             }
                             c.store(false, Ordering::Relaxed);
                             h.store(true, Ordering::Relaxed);
@@ -341,11 +362,49 @@ impl Voz {
                             }
                             h.store(false, Ordering::Relaxed);
                         }
+                        Orden::Leer(g) => {
+                            if g != gen_hilo.load(Ordering::Relaxed) || !asegurar(&mut sint, &clave, vel, &avisar) {
+                                continue;
+                            }
+                            c.store(false, Ordering::Relaxed);
+                            h.store(true, Ordering::Relaxed);
+                            loop {
+                                let Some(o) = lectura_hilo.lock().unwrap().front().cloned() else { break };
+                                if c.load(Ordering::Relaxed) || g != gen_hilo.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                // lo que se va leyendo, para no tomar por «cállate» una palabra del texto
+                                {
+                                    let mut d = dicho_hilo.lock().unwrap();
+                                    d.push(' ');
+                                    d.push_str(&o.to_lowercase());
+                                    let sobra = d.chars().count().saturating_sub(4000);
+                                    if sobra > 0 {
+                                        *d = d.chars().skip(sobra).collect();
+                                    }
+                                }
+                                match sint.as_ref().unwrap().generar(&o) {
+                                    Ok((m, sr)) => {
+                                        if let Err(e) = reproducir(&m, sr, &c) {
+                                            avisar(format!("altavoz: {e:#}"));
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => avisar(format!("voz: {e:#}")),
+                                }
+                                // interrumpida a media oración: se queda para retomarla completa
+                                if c.load(Ordering::Relaxed) || g != gen_hilo.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                lectura_hilo.lock().unwrap().pop_front();
+                            }
+                            h.store(false, Ordering::Relaxed);
+                        }
                     }
                 }
             })
             .expect("hilo de voz");
-        Self { tx, hablando, callar, generacion, dicho: Default::default() }
+        Self { tx, hablando, callar, generacion, dicho, lectura, lectura_lista: Default::default() }
     }
 
     pub fn decir(&self, texto: impl Into<String>) {
@@ -361,6 +420,30 @@ impl Voz {
             drop(d);
             let _ = self.tx.send(Orden::Decir(t, self.generacion.load(Ordering::Relaxed)));
         }
+    }
+
+    /// Deja lista una lectura larga; empieza con `empezar_lectura`, después de que el asistente
+    /// diga su respuesta (si no, la respuesta se oiría al final del documento).
+    pub fn preparar_lectura(&self, texto: &str) {
+        let v: VecDeque<String> = oraciones(texto).iter().map(|o| para_hablar(o)).filter(|o| o.chars().any(char::is_alphanumeric)).collect();
+        *self.lectura.lock().unwrap() = v;
+        self.lectura_lista.store(true, Ordering::Relaxed);
+    }
+
+    /// Empieza (o retoma) la lectura preparada, si hay una.
+    pub fn empezar_lectura(&self) {
+        if self.lectura_lista.swap(false, Ordering::Relaxed) && !self.lectura.lock().unwrap().is_empty() {
+            let _ = self.tx.send(Orden::Leer(self.generacion.load(Ordering::Relaxed)));
+        }
+    }
+
+    /// «Sigue leyendo»: prepara la lectura interrumpida para retomarla. `false` si no quedaba nada.
+    pub fn seguir_lectura(&self) -> bool {
+        let hay = !self.lectura.lock().unwrap().is_empty();
+        if hay {
+            self.lectura_lista.store(true, Ordering::Relaxed);
+        }
+        hay
     }
 
     pub fn pitido(&self) {

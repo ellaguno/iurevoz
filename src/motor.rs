@@ -656,6 +656,10 @@ fn hilo_agente(rx: Receiver<(usize, String, Config)>, portal: Option<Portal>, vo
                         v.decir(inf.respuesta.clone());
                     }
                 }
+                // una lectura pedida (archivo, página, selección) empieza tras la respuesta
+                if let Some(v) = &voz {
+                    v.empezar_lectura();
+                }
                 // se recuerda lo pedido, lo hecho y lo respondido
                 let hecho = if inf.acciones.is_empty() { String::new() } else { format!(" [acciones: {}]", inf.acciones.join("; ")) };
                 historial.push(serde_json::json!({"role": "user", "content": instruccion}));

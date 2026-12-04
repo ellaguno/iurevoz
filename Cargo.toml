@@ -1,6 +1,6 @@
 [package]
 name = "iurevoz"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 description = "Dictado y órdenes por voz para Linux (GNOME), Windows y macOS, local; parte de la suite Iurefficient"
 license = "Apache-2.0"
@@ -21,6 +21,10 @@ dirs = "7.0.0"
 eframe = "0.37"
 evalexpr = "13.1.0"
 # solo para `IUREVOZ_CAPTURA` (captura de la ventana para revisar la interfaz); ya llega con arboard
+# leer PDF en voz alta sin IureOCR instalado
+pdf-extract = "0.12.1"
+# texto de .docx y .odt (ya llega con candle)
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 flate2 = "1.1.10"
 futures-util = "0.3.34"

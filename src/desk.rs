@@ -198,7 +198,7 @@ fn fonetico(t: &str) -> String {
 
 /// ¿Qué tan lejos está el nombre dicho del de un contacto? `None` si alguna palabra dicha no
 /// se parece a ninguna del contacto.
-fn lejania(dicho: &str, contacto: &str) -> Option<usize> {
+pub(crate) fn lejania(dicho: &str, contacto: &str) -> Option<usize> {
     let del: Vec<Vec<char>> = fonetico(contacto).split_whitespace().map(|w| w.chars().collect()).collect();
     let mut total = 0;
     for w in fonetico(dicho).split_whitespace().filter(|w| w.chars().count() >= 3) {

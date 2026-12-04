@@ -58,8 +58,12 @@ archivos de los expedientes), IureOCR (PDF), IureTranscribe (grabar y transcribi
 (documentos). «Transcribe la junta (o reunión, audiencia, llamada)» que va a empezar o está por empezar \
 es grabarla con grabar_reunion: IureTranscribe la transcribe al detenerla. Si piden transcribir una grabación \
 que ya existe, usa grabaciones_recientes y transcribir. Resuelve el pedido con las herramientas; para encontrar un archivo usa primero archivos \
-(listar o buscar) y luego usa la ruta exacta que devuelva. Si te piden el contenido o un resumen, lee el \
-archivo y resume tú en dos o tres frases. Al crear un documento no preguntes el título: si no lo dieron, se pone uno con la fecha. Nunca inventes rutas ni resultados. Responde en español de México (tutea; nunca voseo), breve, \
+(listar o buscar: busca en IureDav, Documentos, Descargas y Escritorio, también por cómo suena el nombre) y luego \
+usa la ruta exacta que devuelva; busca con las palabras clave del nombre («contrato Zepeda»), sin artículos. Si encuentra varios \
+y no es claro cuál, pregunta cuál nombrando dos o tres. Si dicen «este archivo» o «el que copié», usa archivo_copiado. \
+Si te piden el contenido o un resumen, lee el archivo y resume tú en dos o tres frases. Si piden que se lo leas (en voz \
+alta, entero, «léemelo»), usa leer_en_voz_alta y responde solo una frase corta con el nombre y cuánto dura, porque \
+la lectura empieza en cuanto respondes (p. ej. «Te leo el contrato, 12 páginas, unos 25 minutos; di cállate para pausar»). Al crear un documento no preguntes el título: si no lo dieron, se pone uno con la fecha. Nunca inventes rutas ni resultados. Responde en español de México (tutea; nunca voseo), breve, \
 sin markdown, porque se lee en voz alta."
         .to_string()
 }
@@ -123,8 +127,9 @@ fn herramientas_suite() -> Value {
         f("archivos", "Lista una carpeta de la unidad de IureDav (expedientes) o busca archivos por nombre.", json!({"carpeta": s("carpeta relativa a la unidad; vacío = raíz"), "buscar": s("palabras del nombre del archivo")}), &[]),
         f("abrir_archivo", "Abre un archivo con su programa, o en IureEditor si con_editor es true.", json!({"ruta": s("ruta devuelta por archivos o ruta en la carpeta personal"), "con_editor": {"type": "boolean"}}), &["ruta"]),
         f("nuevo_documento", "Crea un documento nuevo (Markdown en Documentos) y lo abre en IureEditor para escribir o dictar.", json!({"titulo": s("título o nombre del documento (opcional)")}), &[]),
-        f("leer_archivo", "Devuelve el texto de un archivo (PDF, txt, md) para resumirlo o responder sobre él.", json!({"ruta": s("ruta"), "desde_pagina": n("PDF: primera página"), "hasta_pagina": n("PDF: última página")}), &["ruta"]),
-        f("leer_en_voz_alta", "Lee en voz alta el texto completo de un archivo, si el usuario pide que se lo lean.", json!({"ruta": s("ruta")}), &["ruta"]),
+        f("archivo_copiado", "Ruta del archivo que el usuario copió en el explorador de archivos (Ctrl+C).", json!({}), &[]),
+        f("leer_archivo", "Devuelve el texto de un archivo (PDF, Word .docx, .odt, txt, md) para resumirlo o responder sobre él.", json!({"ruta": s("ruta"), "desde_pagina": n("PDF: primera página"), "hasta_pagina": n("PDF: última página")}), &["ruta"]),
+        f("leer_en_voz_alta", "Lee en voz alta el texto completo de un archivo (PDF, Word .docx, .odt, txt, md), si el usuario pide que se lo lean.", json!({"ruta": s("ruta"), "desde_pagina": n("PDF: primera página"), "hasta_pagina": n("PDF: última página")}), &["ruta"]),
         f("ocr_pdf", "Pasa OCR a un PDF escaneado o imagen con IureOCR y crea un PDF con texto junto al original.", json!({"ruta": s("ruta"), "idiomas": s("p. ej. spa+eng")}), &["ruta"]),
         f("info_pdf", "Cuántas páginas tiene un PDF y si ya tiene texto.", json!({"ruta": s("ruta")}), &["ruta"]),
         f("editar_paginas_pdf", "Crea una copia del PDF quitando, conservando, girando o reordenando páginas. Pide confirmación.", json!({"ruta": s("ruta"), "operacion": {"type": "string", "enum": ["delete", "keep", "rotate", "reorder"]}, "paginas": {"type": "array", "items": {"type": "integer"}}, "grados": n("para rotate: 90, 180 o 270")}), &["ruta", "operacion", "paginas"]),
@@ -208,6 +213,17 @@ pub fn es_fin_dictado(instruccion: &str) -> bool {
      "deten el dictado", "acabé de dictar", "acabe de dictar", "terminé de dictar", "termine de dictar", "para el dictado", "termina de dictar"]
         .iter()
         .any(|f| t.contains(f))
+}
+
+/// «Sigue leyendo», «continúa»: retomar la lectura que se pausó con «cállate».
+pub fn es_seguir_leyendo(instruccion: &str) -> bool {
+    let t = instruccion.trim().trim_end_matches(['.', '!', '?']).to_lowercase().replace(',', "");
+    let t = t.strip_prefix("oye compu ").unwrap_or(&t).trim();
+    t.split_whitespace().count() <= 4
+        && ["sigue leyendo", "sigue con la lectura", "continúa leyendo", "continua leyendo", "continúa la lectura", "continua la lectura",
+            "reanuda la lectura", "sigue", "continúa", "continua", "reanuda", "síguele", "siguele", "sigue por favor", "continúa por favor"]
+            .iter()
+            .any(|f| t == *f || t.starts_with(&format!("{f} ")))
 }
 
 /// ¿Además de dictar pide abrir algo (editor, documento)? Entonces primero se abre.
@@ -419,7 +435,8 @@ iurefficient: la instancia web de Iurefficient de la persona: proyectos o expedi
 su agenda y calendario (reuniones, juntas, audiencias y citas agendadas), sus horas registradas, notificaciones, clientes, \
 el CRM (oportunidades, prospectos), documentos guardados en la instancia; también registrar horas o crear tareas o eventos.\n\
 apps: las apps de escritorio de la suite en este equipo: archivos de la unidad IureDav (buscar, abrir, leer, resumir), \
-PDF (OCR, leer, girar o quitar páginas), GRABAR o TRANSCRIBIR una reunión, junta, audiencia o llamada con IureTranscribe \
+archivos y documentos de este equipo (Documentos, Descargas, Escritorio: buscarlos, abrirlos, resumirlos o leerlos en voz alta; \
+PDF, Word, texto), PDF (OCR, leer, girar o quitar páginas), GRABAR o TRANSCRIBIR una reunión, junta, audiencia o llamada con IureTranscribe \
 («transcribe la junta», «graba la reunión», «detén la grabación»), abrir o crear documentos en IureEditor.\n\
 iuredesk: el correo electrónico de la persona (buscar, leer o resumir correos, dictar, redactar o contestar un correo), \
 sus contactos (teléfono o correo de alguien), sus notas, y el calendario o las tareas cuando nombra IureDesk.\n\
@@ -574,6 +591,10 @@ impl Agente {
                 acciones: vec!["empezar dictado".into()],
                 respuesta: "Adelante, te escucho. Para terminar di «oye compu, termina el dictado».".into(),
             });
+        }
+        if self.modo == Modo::Principal && es_seguir_leyendo(instruccion) && self.voz.as_ref().is_some_and(|v| v.seguir_lectura()) {
+            paso("seguir leyendo");
+            return Ok(Informe { acciones: vec!["seguir leyendo".into()], respuesta: "Sigo.".into() });
         }
         if self.modo == Modo::Principal && crate::resumen::es_mi_dia(instruccion) {
             paso("resumen del día");
@@ -760,9 +781,10 @@ impl Agente {
             "volumen" => esc::volumen(&s("accion")?, a["cantidad"].as_u64().map(|n| n as u32)),
             "hora_fecha" => Ok(esc::hora_fecha()),
             "leer_seleccion" => {
+                let voz = self.voz.as_ref().context("la voz está desactivada")?;
                 let t = esc::seleccion()?;
-                self.voz.as_ref().context("la voz está desactivada")?.decir(t.clone());
-                Ok(format!("leyendo {} palabras en voz alta", t.split_whitespace().count()))
+                voz.preparar_lectura(&t);
+                Ok(format!("listo para leer {} palabras en voz alta; empieza en cuanto respondas", t.split_whitespace().count()))
             }
             "pedir_a_claude" => self.delegar.as_ref().context("Claude no está habilitado")?(&s("tarea")?),
             "expedientes_y_apps" => {
@@ -817,10 +839,12 @@ impl Agente {
             "abrir_archivo" => crate::suite::abrir(&s("ruta")?, a["con_editor"].as_bool().unwrap_or(false)),
             "nuevo_documento" => crate::suite::nuevo_documento(a["titulo"].as_str()),
             "leer_archivo" => crate::suite::texto(&s("ruta")?, a["desde_pagina"].as_u64(), a["hasta_pagina"].as_u64()),
+            "archivo_copiado" => crate::suite::archivo_copiado(),
             "leer_en_voz_alta" => {
-                let t = crate::suite::texto(&s("ruta")?, None, None)?;
-                self.voz.as_ref().context("la voz está desactivada")?.decir(t.clone());
-                Ok(format!("leyendo {} palabras en voz alta", t.split_whitespace().count()))
+                let voz = self.voz.as_ref().context("la voz está desactivada")?;
+                let (t, d) = crate::suite::lectura(&s("ruta")?, a["desde_pagina"].as_u64(), a["hasta_pagina"].as_u64())?;
+                voz.preparar_lectura(&t);
+                Ok(format!("listo para leer en voz alta: {d}; empieza en cuanto respondas"))
             }
             "ocr_pdf" => crate::suite::ocr(&s("ruta")?, a["idiomas"].as_str()),
             "info_pdf" => crate::suite::info_pdf(&s("ruta")?),
@@ -863,9 +887,10 @@ impl Agente {
                 Ok(t.chars().take(6000).collect())
             }
             "leer_pagina" => {
+                let voz = self.voz.as_ref().context("la voz está desactivada")?;
                 let t = esc::texto_de_pagina(&s("url")?)?;
-                self.voz.as_ref().context("la voz está desactivada")?.decir(t.clone());
-                Ok(format!("leyendo la página ({} palabras)", t.split_whitespace().count()))
+                voz.preparar_lectura(&t);
+                Ok(format!("listo para leer la página ({} palabras); empieza en cuanto respondas", t.split_whitespace().count()))
             }
             n => bail!("herramienta desconocida: {n}"),
         }
@@ -1024,6 +1049,14 @@ fn args_cortos(a: &Value) -> String {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn seguir_leyendo() {
+        assert!(es_seguir_leyendo("Sigue leyendo."));
+        assert!(es_seguir_leyendo("oye compu, continúa"));
+        assert!(!es_seguir_leyendo("sigue el proyecto de Zepeda en Iurefficient"));
+        assert!(!es_seguir_leyendo("lee el contrato"));
+    }
 
     #[test]
     fn abrelo() {

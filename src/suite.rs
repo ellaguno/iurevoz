@@ -195,29 +195,30 @@ fn normalizar(s: &str) -> String {
 
 // ── IureDav ──────────────────────────────────────────────────────────────────
 
-/// Lista una carpeta de la unidad o busca archivos por nombre (todas las palabras).
+/// Lista una carpeta de la unidad o busca archivos por nombre (todas las palabras) en la
+/// unidad y en Documentos, Descargas y Escritorio. Si nada contiene las palabras tal cual, se
+/// buscan nombres que suenen como lo dicho («Cepeda» encuentra «Zepeda»).
 pub fn archivos(carpeta: Option<&str>, buscar: Option<&str>) -> Result<String> {
-    let us = unidades();
-    let Some(raiz) = us.first() else {
-        bail!("IureDav no tiene ninguna unidad montada: ábrela y monta la unidad");
-    };
-    let raiz = PathBuf::from(&raiz.mount_point);
+    let raiz = unidades().first().map(|m| PathBuf::from(&m.mount_point));
     let base = match carpeta.filter(|c| !c.trim().is_empty()) {
-        Some(c) => resolver(c)?,
+        Some(c) => Some(resolver(c)?),
         None => raiz.clone(),
     };
-    let relativa = |p: &Path| p.strip_prefix(&raiz).unwrap_or(p).display().to_string();
+    let home = dirs::home_dir().unwrap_or_default();
+    // en la unidad, relativa a ella; en la carpeta personal, con «~»
+    let relativa = |p: &Path| match (&raiz, p.strip_prefix(&home)) {
+        (Some(r), _) if p.starts_with(r) => p.strip_prefix(r).unwrap_or(p).display().to_string(),
+        (_, Ok(r)) => format!("~/{}", r.display()),
+        _ => p.display().to_string(),
+    };
     if let Some(q) = buscar.filter(|q| !q.trim().is_empty()) {
-        let palabras: Vec<String> = normalizar(q).split_whitespace().map(str::to_string).collect();
-        let base_txt = base.to_string_lossy().into_owned();
-        let mut hallados: Vec<&PathBuf> = Vec::new();
-        let idx = indice(&raiz);
-        for p in idx.iter() {
-            let n = normalizar(&p.file_name().unwrap_or_default().to_string_lossy()).replace(['_', '-', '.'], " ");
-            if p.to_string_lossy().starts_with(&base_txt) && palabras.iter().all(|w| n.contains(w.as_str())) {
-                hallados.push(p);
-            }
+        let mut idx = raiz.as_deref().map(indice).unwrap_or_default();
+        if carpeta.is_none_or(|c| c.trim().is_empty()) {
+            idx.extend(locales());
         }
+        let base_txt = base.as_ref().filter(|_| carpeta.is_some_and(|c| !c.trim().is_empty())).map(|b| b.to_string_lossy().into_owned());
+        let idx: Vec<PathBuf> = idx.into_iter().filter(|p| base_txt.as_ref().is_none_or(|b| p.to_string_lossy().starts_with(b.as_str()))).collect();
+        let mut hallados = buscar_nombres(&idx, q);
         // primero las carpetas reales; «Vistas» repite los mismos archivos ordenados de otra forma
         hallados.sort_by_key(|p| p.to_string_lossy().contains("/Vistas (solo navegar)/"));
         let mut vistos = std::collections::HashSet::new();
@@ -228,6 +229,9 @@ pub fn archivos(carpeta: Option<&str>, buscar: Option<&str>) -> Result<String> {
         }
         return Ok(format!("encontré: {}", hallados.iter().map(|p| relativa(p)).collect::<Vec<_>>().join("; ")));
     }
+    let Some(base) = base else {
+        bail!("IureDav no tiene ninguna unidad montada: ábrela y monta la unidad, o dime qué archivo buscar");
+    };
     let mut v: Vec<String> = std::fs::read_dir(&base)?
         .flatten()
         .map(|e| {
@@ -253,22 +257,94 @@ fn ruta_indice() -> PathBuf {
 }
 
 fn recorrer(raiz: &Path) -> Vec<PathBuf> {
+    recorrer_hasta(raiz, 8, usize::MAX)
+}
+
+/// Recorre `raiz` a lo ancho, hasta `niveles` de profundidad y `tope` entradas.
+fn recorrer_hasta(raiz: &Path, niveles: usize, tope: usize) -> Vec<PathBuf> {
     let mut v = Vec::new();
     let mut cola = std::collections::VecDeque::from([(raiz.to_path_buf(), 0usize)]);
     while let Some((dir, nivel)) = cola.pop_front() {
+        if v.len() >= tope {
+            break;
+        }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let p = e.path();
             if e.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            if nivel < 8 && e.file_type().is_ok_and(|f| f.is_dir()) {
+            if nivel < niveles && e.file_type().is_ok_and(|f| f.is_dir()) {
                 cola.push_back((p.clone(), nivel + 1));
             }
             v.push(p);
         }
     }
     v
+}
+
+/// Archivos de Documentos, Descargas y Escritorio (son locales: se recorren en cada búsqueda).
+fn locales() -> Vec<PathBuf> {
+    let mut dirs_: Vec<PathBuf> = [dirs::document_dir(), dirs::download_dir(), dirs::desktop_dir()].into_iter().flatten().collect();
+    dirs_.dedup();
+    dirs_.iter().flat_map(|d| recorrer_hasta(d, 5, 20_000)).collect()
+}
+
+/// Rutas cuyo nombre contiene todas las palabras de `q`; si ninguna, las que suenan como `q`,
+/// de la más parecida a la menos.
+fn buscar_nombres(idx: &[PathBuf], q: &str) -> Vec<PathBuf> {
+    // «contrato_zepeda-2024.pdf» → «contrato zepeda 2024 pdf»
+    let nombre = |p: &Path| normalizar(&p.file_name().unwrap_or_default().to_string_lossy()).replace(['_', '-', '.', '(', ')', ','], " ");
+    let palabras: Vec<String> = normalizar(q).split_whitespace().map(str::to_string).collect();
+    let tal_cual: Vec<PathBuf> = idx.iter().filter(|p| palabras.iter().all(|w| nombre(p).contains(w.as_str()))).cloned().collect();
+    if !tal_cual.is_empty() || !palabras.iter().any(|w| w.chars().count() >= 3) {
+        return tal_cual;
+    }
+    // las palabras de relleno no son parte del nombre
+    const RELLENO: &[&str] = &["del", "los", "las", "una", "uno", "que", "para", "con", "por", "archivo", "documento", "escrito"];
+    let q: String = palabras.iter().filter(|w| !RELLENO.contains(&w.as_str())).cloned().collect::<Vec<_>>().join(" ");
+    if !q.split_whitespace().any(|w| w.chars().count() >= 3) {
+        return tal_cual;
+    }
+    let mut parecidos: Vec<(usize, &PathBuf)> = idx.iter().filter_map(|p| Some((crate::desk::lejania(&q, &nombre(p))?, p))).collect();
+    parecidos.sort_by_key(|(d, _)| *d);
+    parecidos.into_iter().map(|(_, p)| p.clone()).collect()
+}
+
+/// Ruta del archivo copiado en el explorador (o de una ruta copiada como texto).
+pub fn archivo_copiado() -> Result<String> {
+    let t = crate::escritorio::archivos_copiados().or_else(|_| crate::escritorio::seleccion())?;
+    for l in t.lines().map(str::trim) {
+        let ruta = match l.strip_prefix("file://") {
+            Some(r) => decodificar(r),
+            None => l.to_string(),
+        };
+        if Path::new(&ruta).is_absolute() && Path::new(&ruta).is_file() {
+            let p = resolver(&ruta)?;
+            crate::iure::recordar(crate::iure::Referencia::Archivo(p.clone()));
+            return Ok(p.display().to_string());
+        }
+    }
+    bail!("no hay ningún archivo copiado: selecciónalo en el explorador y cópialo con Ctrl+C")
+}
+
+/// `%20` → espacio, etc. (rutas de `file://`).
+fn decodificar(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(n) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(n);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Arma (o renueva) el índice en segundo plano.
@@ -403,31 +479,148 @@ pub fn nuevo_documento(titulo: Option<&str>) -> Result<String> {
 
 const MAX_TEXTO: usize = 6000;
 
-/// Texto de un archivo: txt/md directo; PDF con IureOCR (`extract_text`).
+/// Lo más que se lee en voz alta de un archivo (unas 300 páginas).
+const MAX_LECTURA: usize = 1_000_000;
+
+/// Texto de un archivo (hasta `MAX_TEXTO` caracteres), para resumirlo o responder sobre él.
 pub fn texto(ruta: &str, desde: Option<u64>, hasta: Option<u64>) -> Result<String> {
     let p = resolver(ruta)?;
     crate::iure::recordar(crate::iure::Referencia::Archivo(p.clone()));
+    let (t, _) = extraer(&p, desde, hasta, MAX_TEXTO)?;
+    Ok(t.chars().take(MAX_TEXTO).collect())
+}
+
+/// Texto completo de un archivo para leerlo en voz alta, y una descripción de lo que se va a
+/// leer («contrato.pdf, 12 páginas, unas 3400 palabras, unos 25 minutos»).
+pub fn lectura(ruta: &str, desde: Option<u64>, hasta: Option<u64>) -> Result<(String, String)> {
+    let p = resolver(ruta)?;
+    crate::iure::recordar(crate::iure::Referencia::Archivo(p.clone()));
+    let (t, paginas) = extraer(&p, desde, hasta, MAX_LECTURA)?;
+    // IureOCR separa las páginas con «--- página 3 ---»: no se lee
+    let t: String = t
+        .chars()
+        .take(MAX_LECTURA)
+        .collect::<String>()
+        .lines()
+        .filter(|l| !(l.trim().starts_with("--- página") && l.trim().ends_with("---")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let t = unir_lineas(&t);
+    let palabras = t.split_whitespace().count();
+    let mut d = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if let Some(n) = paginas {
+        d += &format!(", {n} {}", if n == 1 { "página" } else { "páginas" });
+    }
+    // a unas 150 palabras por minuto
+    d += &format!(", unas {palabras} palabras, unos {} minutos", (palabras / 150).max(1));
+    Ok((t, d))
+}
+
+/// Texto de `p` y, si es PDF, cuántas páginas tiene. PDF con IureOCR si está instalada (o con
+/// pdf-extract si no); docx y odt de su XML; texto plano tal cual.
+fn extraer(p: &Path, desde: Option<u64>, hasta: Option<u64>, max: usize) -> Result<(String, Option<u64>)> {
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let t = match ext.as_str() {
+    let (t, paginas) = match ext.as_str() {
         "pdf" => {
-            let mut a = json!({"path": p, "max_chars": MAX_TEXTO});
-            if let Some(d) = desde {
-                a["start_page"] = json!(d);
-            }
-            if let Some(h) = hasta {
-                a["end_page"] = json!(h);
-            }
-            let r = mcp(AppId::Ocr, "extract_text", a, Duration::from_secs(120))?;
-            let texto = r["text"].as_str().unwrap_or("").to_string();
-            if texto.trim().is_empty() {
+            let (t, n) = if apps::locate(apps::def(AppId::Ocr)).is_some() {
+                let mut a = json!({"path": p, "max_chars": max});
+                if let Some(d) = desde {
+                    a["start_page"] = json!(d);
+                }
+                if let Some(h) = hasta {
+                    a["end_page"] = json!(h);
+                }
+                let r = mcp(AppId::Ocr, "extract_text", a, Duration::from_secs(120))?;
+                let n = mcp(AppId::Ocr, "pdf_info", json!({"path": p}), Duration::from_secs(60)).ok().and_then(|i| i["pages"].as_u64());
+                (r["text"].as_str().unwrap_or("").to_string(), n)
+            } else {
+                texto_pdf(p, desde, hasta)?
+            };
+            if t.trim().is_empty() {
                 bail!("el PDF no tiene texto (está escaneado): pásale OCR primero");
             }
-            texto
+            (t, n)
         }
-        "txt" | "md" | "markdown" | "csv" | "srt" | "vtt" => std::fs::read_to_string(&p)?,
+        "docx" => (texto_de_xml(&de_zip(p, "word/document.xml")?, &["</w:p>", "<w:br/>", "<w:cr/>"], &["<w:tab/>"]), None),
+        "odt" => (texto_de_xml(&de_zip(p, "content.xml")?, &["</text:p>", "</text:h>", "<text:line-break/>"], &["<text:tab/>", "<text:s/>"]), None),
+        "txt" | "md" | "markdown" | "csv" | "srt" | "vtt" | "text" => (std::fs::read_to_string(p)?, None),
+        "doc" => bail!("no sé leer el formato .doc antiguo; guárdalo como .docx o PDF"),
         e => bail!("no sé leer archivos .{e}"),
     };
-    Ok(t.chars().take(MAX_TEXTO).collect())
+    if t.trim().is_empty() {
+        bail!("el archivo no tiene texto");
+    }
+    Ok((t, paginas))
+}
+
+/// PDF sin IureOCR. pdf-extract puede entrar en pánico con PDF raros: se atrapa.
+fn texto_pdf(p: &Path, desde: Option<u64>, hasta: Option<u64>) -> Result<(String, Option<u64>)> {
+    let ruta = p.to_path_buf();
+    let paginas = std::panic::catch_unwind(move || pdf_extract::extract_text_by_pages(&ruta))
+        .map_err(|_| anyhow::anyhow!("no pude leer el PDF"))?
+        .context("no pude leer el PDF")?;
+    let n = paginas.len() as u64;
+    let (d, h) = (desde.unwrap_or(1).max(1), hasta.unwrap_or(n).min(n));
+    let t = paginas.iter().enumerate().filter(|(i, _)| (d..=h).contains(&(*i as u64 + 1))).map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n\n");
+    Ok((t, Some(n)))
+}
+
+/// Un archivo de dentro de un zip (docx, odt), como texto.
+fn de_zip(p: &Path, interno: &str) -> Result<String> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(p)?).context("el archivo está dañado")?;
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(interno).context("el archivo está dañado")?, &mut s)?;
+    Ok(s)
+}
+
+/// Texto de un XML de documento: las etiquetas de `saltos` son fin de párrafo, las de
+/// `espacios` un espacio; las demás se quitan.
+fn texto_de_xml(xml: &str, saltos: &[&str], espacios: &[&str]) -> String {
+    let mut x = xml.to_string();
+    for e in saltos {
+        x = x.replace(e, "\n");
+    }
+    for e in espacios {
+        x = x.replace(e, " ");
+    }
+    let mut out = String::with_capacity(x.len() / 2);
+    let mut dentro = false;
+    for c in x.chars() {
+        match c {
+            '<' => dentro = true,
+            '>' => dentro = false,
+            c if !dentro => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// Los PDF cortan las líneas a media oración: se unen las líneas de un mismo párrafo (y las
+/// palabras partidas con guion) para que la voz no haga pausas donde no van.
+fn unir_lineas(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let lineas: Vec<&str> = t.lines().map(str::trim).collect();
+    for (i, l) in lineas.iter().enumerate() {
+        if l.is_empty() {
+            if !out.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            continue;
+        }
+        if let Some(sin) = l.strip_suffix('-').filter(|s| s.ends_with(char::is_alphabetic)) {
+            out.push_str(sin);
+            continue;
+        }
+        out.push_str(l);
+        let sig = lineas.get(i + 1).copied().unwrap_or("");
+        // fin de párrafo: punto final, línea siguiente vacía, o un título corto sin punto
+        let cierra = l.ends_with(['.', ':', '?', '!', ';'])
+            || sig.is_empty()
+            || (l.chars().count() < 60 && !l.ends_with(',') && sig.starts_with(char::is_uppercase));
+        out.push(if cierra { '\n' } else { ' ' });
+    }
+    out
 }
 
 // ── IureOCR ──────────────────────────────────────────────────────────────────
@@ -557,6 +750,34 @@ pub fn apagar() {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn lineas_de_pdf_se_unen() {
+        let t = "PRIMERO\nEl arrendador entrega el in-\nmueble al arrendatario el día\nprimero de enero.\n\nSegundo párrafo.";
+        assert_eq!(unir_lineas(t), "PRIMERO\nEl arrendador entrega el inmueble al arrendatario el día primero de enero.\nSegundo párrafo.\n");
+    }
+
+    #[test]
+    fn texto_de_docx() {
+        let x = r#"<w:document><w:body><w:p><w:r><w:t>Hola</w:t></w:r><w:r><w:tab/><w:t xml:space="preserve">Juan &amp; Ana</w:t></w:r></w:p><w:p><w:r><w:t>Fin</w:t></w:r></w:p></w:body></w:document>"#;
+        assert_eq!(texto_de_xml(x, &["</w:p>"], &["<w:tab/>"]), "Hola Juan & Ana\nFin\n");
+    }
+
+    #[test]
+    fn rutas_de_file_uri() {
+        assert_eq!(decodificar("/home/x/Mis%20documentos/contrato%C3%B1.pdf"), "/home/x/Mis documentos/contratoñ.pdf");
+        assert_eq!(decodificar("/a/b%2"), "/a/b%2");
+    }
+
+    #[test]
+    fn nombres_que_suenan_igual() {
+        let idx: Vec<PathBuf> =
+            ["/d/Contrato_Zepeda_2024.pdf", "/d/Demanda Hernández.docx", "/d/notas.txt"].iter().map(PathBuf::from).collect();
+        assert_eq!(buscar_nombres(&idx, "contrato zepeda"), vec![PathBuf::from("/d/Contrato_Zepeda_2024.pdf")]);
+        assert_eq!(buscar_nombres(&idx, "el contrato de Cepeda"), vec![PathBuf::from("/d/Contrato_Zepeda_2024.pdf")]);
+        assert_eq!(buscar_nombres(&idx, "demanda de Ernandes"), vec![PathBuf::from("/d/Demanda Hernández.docx")]);
+        assert!(buscar_nombres(&idx, "factura").is_empty());
+    }
 
     #[test]
     fn rutas_fuera_de_casa_no() {

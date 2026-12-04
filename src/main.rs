@@ -178,6 +178,7 @@ fn main() -> Result<()> {
             }
             if let Some(v) = voz {
                 v.decir(inf.respuesta);
+                v.empezar_lectura();
                 // espera a que termine de hablar
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 while v.hablando.load(std::sync::atomic::Ordering::Relaxed) {

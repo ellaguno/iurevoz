@@ -396,7 +396,7 @@ pub fn ruta_socket() -> PathBuf {
 }
 
 /// Palabras que callan a la app mientras habla, sin palabra clave.
-const CALLAR: &[&str] = &["silencio", "cállate", "callate", "calla", "cállese", "callese", "detente", "basta", "shh", "alto"];
+const CALLAR: &[&str] = &["silencio", "cállate", "callate", "calla", "cállese", "callese", "detente", "basta", "shh", "alto", "pausa", "pausar"];
 
 /// ¿Lo que oyó el micrófono mientras la app hablaba es una orden de callar? Sin cancelación
 /// de eco el micrófono también oye la voz de la app, así que una palabra que la app estaba
