@@ -287,7 +287,10 @@ fn recorrer_hasta(raiz: &Path, niveles: usize, tope: usize) -> Vec<PathBuf> {
 fn locales() -> Vec<PathBuf> {
     let mut dirs_: Vec<PathBuf> = [dirs::document_dir(), dirs::download_dir(), dirs::desktop_dir()].into_iter().flatten().collect();
     dirs_.dedup();
-    dirs_.iter().flat_map(|d| recorrer_hasta(d, 5, 20_000)).collect()
+    let mut v: Vec<PathBuf> = dirs_.iter().flat_map(|d| recorrer_hasta(d, 5, 20_000)).collect();
+    // los escritos recientes de IureEditor pueden estar en otro lado (p. ej. las minutas de IureTranscribe)
+    v.extend(recientes_editor());
+    v
 }
 
 /// Rutas cuyo nombre contiene todas las palabras de `q`; si ninguna, las que suenan como `q`,
@@ -496,6 +499,8 @@ pub fn lectura(ruta: &str, desde: Option<u64>, hasta: Option<u64>) -> Result<(St
     let p = resolver(ruta)?;
     crate::iure::recordar(crate::iure::Referencia::Archivo(p.clone()));
     let (t, paginas) = extraer(&p, desde, hasta, MAX_LECTURA)?;
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let t = if matches!(ext.as_str(), "md" | "markdown") { texto_de_markdown(&t) } else { t };
     // IureOCR separa las páginas con «--- página 3 ---»: no se lee
     let t: String = t
         .chars()
@@ -511,9 +516,16 @@ pub fn lectura(ruta: &str, desde: Option<u64>, hasta: Option<u64>) -> Result<(St
     if let Some(n) = paginas {
         d += &format!(", {n} {}", if n == 1 { "página" } else { "páginas" });
     }
-    // a unas 150 palabras por minuto
-    d += &format!(", unas {palabras} palabras, unos {} minutos", (palabras / 150).max(1));
+    d += &format!(", unas {palabras} palabras, {}", duracion(palabras));
     Ok((t, d))
+}
+
+/// Cuánto tarda en leerse, a unas 150 palabras por minuto: «un minuto», «unos 7 minutos».
+pub(crate) fn duracion(palabras: usize) -> String {
+    match palabras / 150 {
+        0 | 1 => "un minuto".into(),
+        n => format!("unos {n} minutos"),
+    }
 }
 
 /// Texto de `p` y, si es PDF, cuántas páginas tiene. PDF con IureOCR si está instalada (o con
@@ -543,7 +555,8 @@ fn extraer(p: &Path, desde: Option<u64>, hasta: Option<u64>, max: usize) -> Resu
         }
         "docx" => (texto_de_xml(&de_zip(p, "word/document.xml")?, &["</w:p>", "<w:br/>", "<w:cr/>"], &["<w:tab/>"]), None),
         "odt" => (texto_de_xml(&de_zip(p, "content.xml")?, &["</text:p>", "</text:h>", "<text:line-break/>"], &["<text:tab/>", "<text:s/>"]), None),
-        "txt" | "md" | "markdown" | "csv" | "srt" | "vtt" | "text" => (std::fs::read_to_string(p)?, None),
+        // si está abierto en IureEditor con cambios sin guardar, lo que se ve en el editor
+        "txt" | "md" | "markdown" | "csv" | "srt" | "vtt" | "text" => (borrador_editor(p).map_or_else(|| std::fs::read_to_string(p), Ok)?, None),
         "doc" => bail!("no sé leer el formato .doc antiguo; guárdalo como .docx o PDF"),
         e => bail!("no sé leer archivos .{e}"),
     };
@@ -596,9 +609,65 @@ fn texto_de_xml(xml: &str, saltos: &[&str], espacios: &[&str]) -> String {
     out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
+/// Markdown a texto para leerlo: sin marcas de título, énfasis, enlaces, citas, viñetas ni
+/// tablas (el limpiador de la voz descartaría «**palabra**» como si fuera código).
+fn texto_de_markdown(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    for l in md.lines() {
+        let mut l = l.trim();
+        // separadores de tabla y líneas horizontales
+        if !l.is_empty() && l.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | '|' | ':' | ' ')) {
+            continue;
+        }
+        let titulo = l.starts_with('#');
+        l = l.trim_start_matches('#').trim_start_matches('>').trim();
+        for v in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ "] {
+            if let Some(r) = l.strip_prefix(v) {
+                l = r;
+                break;
+            }
+        }
+        let mut t = String::new();
+        let c: Vec<char> = l.chars().collect();
+        let mut i = 0;
+        while i < c.len() {
+            match c[i] {
+                // ![alt](url) → nada; [texto](url) → texto
+                '!' if c.get(i + 1) == Some(&'[') => {
+                    i = c[i..].iter().position(|&x| x == ')').map_or(c.len(), |j| i + j + 1);
+                    continue;
+                }
+                '[' => {
+                    if let Some(j) = c[i..].iter().position(|&x| x == ']') {
+                        let fin = i + j;
+                        t.extend(&c[i + 1..fin]);
+                        i = if c.get(fin + 1) == Some(&'(') { c[fin..].iter().position(|&x| x == ')').map_or(c.len(), |k| fin + k + 1) } else { fin + 1 };
+                        continue;
+                    }
+                }
+                '*' | '~' => {}
+                // «_» de énfasis, no el de en_medio_de_palabras
+                '_' if !(i > 0 && c[i - 1].is_alphanumeric() && c.get(i + 1).is_some_and(|x| x.is_alphanumeric())) => {}
+                '|' => t.push_str(", "),
+                x => t.push(x),
+            }
+            i += 1;
+        }
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ").replace(" ,", ",");
+        let t = t.trim_matches([',', ' ']);
+        out.push_str(t);
+        // pausa tras un título sin puntuación
+        if titulo && !t.ends_with(['.', ':', '?', '!']) && !t.is_empty() {
+            out.push('.');
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// Los PDF cortan las líneas a media oración: se unen las líneas de un mismo párrafo (y las
 /// palabras partidas con guion) para que la voz no haga pausas donde no van.
-fn unir_lineas(t: &str) -> String {
+pub(crate) fn unir_lineas(t: &str) -> String {
     let mut out = String::with_capacity(t.len());
     let lineas: Vec<&str> = t.lines().map(str::trim).collect();
     for (i, l) in lineas.iter().enumerate() {
@@ -621,6 +690,65 @@ fn unir_lineas(t: &str) -> String {
         out.push(if cierra { '\n' } else { ' ' });
     }
     out
+}
+
+// ── IureEditor: el escrito abierto ──────────────────────────────────────────
+
+/// Carpeta de datos de IureEditor (la misma regla que la app: `drafts::data_dir`).
+fn datos_editor() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("IUREDITOR_DATA_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("iureditor2"))
+}
+
+fn json_de(p: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+/// Escritos recientes de IureEditor que existen; el primero es el último que se abrió o guardó.
+fn recientes_editor() -> Vec<PathBuf> {
+    let Some(prefs) = datos_editor().and_then(|d| json_de(&d.join("preferencias.json"))) else { return Vec::new() };
+    prefs["recent"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).filter(|p| p.is_file()).collect()
+}
+
+/// El escrito que se tiene en IureEditor: el último que se abrió o guardó; si después se cerró
+/// la app, el que quedó activo al cerrarla (`sesion.json` solo se escribe al cerrar).
+pub fn escrito_del_editor() -> Result<String> {
+    let d = datos_editor().context("no encuentro los datos de IureEditor")?;
+    let cambio = |n: &str| std::fs::metadata(d.join(n)).and_then(|m| m.modified()).ok();
+    let de_sesion = || {
+        let s = json_de(&d.join("sesion.json"))?;
+        let rutas: Vec<PathBuf> = s["paths"].as_array()?.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
+        let activo = (s["active"].as_u64()? as usize).min(rutas.len().checked_sub(1)?);
+        Some(rutas[activo].clone()).filter(|p| p.is_file())
+    };
+    let p = if cambio("sesion.json") > cambio("preferencias.json") { de_sesion() } else { None }
+        .or_else(|| recientes_editor().into_iter().next())
+        .or_else(de_sesion)
+        .context("no hay ningún escrito reciente en IureEditor")?;
+    let p = resolver(&p.to_string_lossy())?;
+    crate::iure::recordar(crate::iure::Referencia::Archivo(p.clone()));
+    let pendiente = if borrador_editor(&p).is_some() { " (con cambios sin guardar)" } else { "" };
+    Ok(format!("{}{pendiente}", p.display()))
+}
+
+/// El texto sin guardar de `p` en IureEditor (su borrador), si es más nuevo que el archivo.
+fn borrador_editor(p: &Path) -> Option<String> {
+    let dir = datos_editor()?.join("borradores");
+    let guardado = std::fs::metadata(p).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+        .filter_map(|e| json_de(&e.path()))
+        .filter(|b| b["path"].as_str().is_some_and(|r| Path::new(r) == p) && b["saved_at"].as_u64().is_some_and(|t| t >= guardado))
+        .max_by_key(|b| b["saved_at"].as_u64())
+        .and_then(|b| b["text"].as_str().map(str::to_string))
 }
 
 // ── IureOCR ──────────────────────────────────────────────────────────────────
@@ -750,6 +878,15 @@ pub fn apagar() {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn markdown_para_leer() {
+        let md = "# Contrato\n\nEl **arrendador** entrega [el inmueble](https://x.mx) a_b.\n\n| Nombre | Cargo |\n|---|---|\n| Ana | Socia |\n- primero\n> cita _importante_\n![logo](a.png)";
+        assert_eq!(
+            texto_de_markdown(md),
+            "Contrato.\n\nEl arrendador entrega el inmueble a_b.\n\nNombre, Cargo\nAna, Socia\nprimero\ncita importante\n\n"
+        );
+    }
 
     #[test]
     fn lineas_de_pdf_se_unen() {

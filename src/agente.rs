@@ -60,7 +60,8 @@ es grabarla con grabar_reunion: IureTranscribe la transcribe al detenerla. Si pi
 que ya existe, usa grabaciones_recientes y transcribir. Resuelve el pedido con las herramientas; para encontrar un archivo usa primero archivos \
 (listar o buscar: busca en IureDav, Documentos, Descargas y Escritorio, también por cómo suena el nombre) y luego \
 usa la ruta exacta que devuelva; busca con las palabras clave del nombre («contrato Zepeda»), sin artículos. Si encuentra varios \
-y no es claro cuál, pregunta cuál nombrando dos o tres. Si dicen «este archivo» o «el que copié», usa archivo_copiado. \
+y no es claro cuál, pregunta cuál nombrando dos o tres. Si dicen «este archivo» o «el que copié», usa archivo_copiado. Si hablan del escrito o documento que tienen \
+en el editor o en IureEditor («léeme mi escrito», «lo que tengo en el editor»), usa escrito_del_editor y luego la ruta que devuelva. \
 Si te piden el contenido o un resumen, lee el archivo y resume tú en dos o tres frases. Si piden que se lo leas (en voz \
 alta, entero, «léemelo»), usa leer_en_voz_alta y responde solo una frase corta con el nombre y cuánto dura, porque \
 la lectura empieza en cuanto respondes (p. ej. «Te leo el contrato, 12 páginas, unos 25 minutos; di cállate para pausar»). Al crear un documento no preguntes el título: si no lo dieron, se pone uno con la fecha. Nunca inventes rutas ni resultados. Responde en español de México (tutea; nunca voseo), breve, \
@@ -93,7 +94,11 @@ fn sistema_desk() -> String {
 Para escribir o dictar un correo nuevo usa redactar_correo: abre el redactor y, si el usuario no dijo el texto, déjalo \
 vacío y se le pide dictado; pasa los destinatarios tal como los dijo (nombres o correos), sin buscarlos antes. \
 Para leer o resumir correos usa buscar_correo (admite from:, to:, subject:, is:unread, has:attachment) y luego leer_hilo; \
-resume tú en dos o tres frases. Para contestar un correo búscalo y usa crear_borrador con reply_to_message_id y el texto \
+resume tú en dos o tres frases solo si piden un resumen o preguntan qué dice o de qué trata. «Léeme el correo…», \
+«léemelo» o «en voz alta» es leerlo completo: usa directamente leer_correo_en_voz_alta con buscar (p. ej. \
+from:aliexpress) o con el thread_id de un correo ya mencionado, sin buscar_correo ni leer_hilo antes, y responde solo una \
+frase corta (de quién y de qué), \
+porque la lectura empieza en cuanto respondes; todo_el_hilo solo si piden la conversación completa. Para contestar un correo búscalo y usa crear_borrador con reply_to_message_id y el texto \
 que dijo el usuario. Las fechas van como AAAA-MM-DD (o AAAA-MM-DDTHH:MM) calculadas desde hoy. \
 Nada se envía nunca: los correos quedan para que el usuario los revise y los envíe. Las herramientas que escriben piden \
 confirmación por su cuenta (no la pidas tú); si responden que el usuario no lo permitió, dilo y no insistas. \
@@ -127,6 +132,7 @@ fn herramientas_suite() -> Value {
         f("archivos", "Lista una carpeta de la unidad de IureDav (expedientes) o busca archivos por nombre.", json!({"carpeta": s("carpeta relativa a la unidad; vacío = raíz"), "buscar": s("palabras del nombre del archivo")}), &[]),
         f("abrir_archivo", "Abre un archivo con su programa, o en IureEditor si con_editor es true.", json!({"ruta": s("ruta devuelta por archivos o ruta en la carpeta personal"), "con_editor": {"type": "boolean"}}), &["ruta"]),
         f("nuevo_documento", "Crea un documento nuevo (Markdown en Documentos) y lo abre en IureEditor para escribir o dictar.", json!({"titulo": s("título o nombre del documento (opcional)")}), &[]),
+        f("escrito_del_editor", "Ruta del escrito que se tiene en IureEditor (el último que se abrió o guardó); al leerlo se toman sus cambios sin guardar.", json!({}), &[]),
         f("archivo_copiado", "Ruta del archivo que el usuario copió en el explorador de archivos (Ctrl+C).", json!({}), &[]),
         f("leer_archivo", "Devuelve el texto de un archivo (PDF, Word .docx, .odt, txt, md) para resumirlo o responder sobre él.", json!({"ruta": s("ruta"), "desde_pagina": n("PDF: primera página"), "hasta_pagina": n("PDF: última página")}), &["ruta"]),
         f("leer_en_voz_alta", "Lee en voz alta el texto completo de un archivo (PDF, Word .docx, .odt, txt, md), si el usuario pide que se lo lean.", json!({"ruta": s("ruta"), "desde_pagina": n("PDF: primera página"), "hasta_pagina": n("PDF: última página")}), &["ruta"]),
@@ -436,9 +442,9 @@ su agenda y calendario (reuniones, juntas, audiencias y citas agendadas), sus ho
 el CRM (oportunidades, prospectos), documentos guardados en la instancia; también registrar horas o crear tareas o eventos.\n\
 apps: las apps de escritorio de la suite en este equipo: archivos de la unidad IureDav (buscar, abrir, leer, resumir), \
 archivos y documentos de este equipo (Documentos, Descargas, Escritorio: buscarlos, abrirlos, resumirlos o leerlos en voz alta; \
-PDF, Word, texto), PDF (OCR, leer, girar o quitar páginas), GRABAR o TRANSCRIBIR una reunión, junta, audiencia o llamada con IureTranscribe \
+PDF, Word, texto), el escrito abierto en IureEditor (leerlo o resumirlo), PDF (OCR, leer, girar o quitar páginas), GRABAR o TRANSCRIBIR una reunión, junta, audiencia o llamada con IureTranscribe \
 («transcribe la junta», «graba la reunión», «detén la grabación»), abrir o crear documentos en IureEditor.\n\
-iuredesk: el correo electrónico de la persona (buscar, leer o resumir correos, dictar, redactar o contestar un correo), \
+iuredesk: el correo electrónico de la persona (buscar, leer, leer en voz alta o resumir correos, dictar, redactar o contestar un correo), \
 sus contactos (teléfono o correo de alguien), sus notas, y el calendario o las tareas cuando nombra IureDesk.\n\
 sistema: trabajo en el sistema operativo con comandos: crear o editar scripts o programas, instalar o configurar, \
 mover, copiar, renombrar, comprimir o borrar archivos, procesos, espacio en disco.\n\
@@ -814,6 +820,13 @@ impl Agente {
                 let hecho = if inf.acciones.is_empty() { String::new() } else { format!(" (hice: {})", inf.acciones.join("; ")) };
                 Ok(format!("{}{hecho}", inf.respuesta))
             }
+            "leer_correo_en_voz_alta" => {
+                let voz = self.voz.as_ref().context("la voz está desactivada")?;
+                let id = |k: &str| a[k].as_str().map(str::to_string).or_else(|| a[k].as_u64().map(|n| n.to_string()));
+                let (t, d) = crate::desk::lectura_correo(a["buscar"].as_str(), id("thread_id").as_deref(), id("message_id").as_deref(), a["todo_el_hilo"].as_bool().unwrap_or(false))?;
+                voz.preparar_lectura(&t);
+                Ok(format!("listo para leer en voz alta: {d}; empieza en cuanto respondas"))
+            }
             "redactar_correo" => {
                 let g = self.ganchos.clone();
                 let escuchar = move |p: &str, pausa: f64| g.as_ref().map(|g| (g.escuchar)(p, pausa)).unwrap_or_default();
@@ -840,6 +853,7 @@ impl Agente {
             "nuevo_documento" => crate::suite::nuevo_documento(a["titulo"].as_str()),
             "leer_archivo" => crate::suite::texto(&s("ruta")?, a["desde_pagina"].as_u64(), a["hasta_pagina"].as_u64()),
             "archivo_copiado" => crate::suite::archivo_copiado(),
+            "escrito_del_editor" => crate::suite::escrito_del_editor(),
             "leer_en_voz_alta" => {
                 let voz = self.voz.as_ref().context("la voz está desactivada")?;
                 let (t, d) = crate::suite::lectura(&s("ruta")?, a["desde_pagina"].as_u64(), a["hasta_pagina"].as_u64())?;

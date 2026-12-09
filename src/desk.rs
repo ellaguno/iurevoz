@@ -104,13 +104,162 @@ pub fn es_herramienta(nombre: &str) -> bool {
 
 /// Herramientas propias de IureVoz para IureDesk (no vienen del servidor).
 pub fn herramientas_propias() -> Vec<Value> {
-    vec![json!({"type": "function", "function": {"name": "redactar_correo",
+    vec![
+        json!({"type": "function", "function": {"name": "leer_correo_en_voz_alta",
+        "description": "Lee en voz alta un correo completo (de quién, cuándo, asunto y el texto, sin lo citado de correos anteriores), si el usuario pide que se lo lean. Basta con buscar (lee el más reciente que coincida); no hace falta buscar_correo antes. Por omisión solo el último mensaje del hilo.",
+        "parameters": {"type": "object", "properties": {
+            "buscar": {"type": "string", "description": "búsqueda como en buscar_correo (from:aliexpress, subject:renta, is:unread)"},
+            "thread_id": {"type": "string", "description": "thread_id que devolvió buscar_correo"},
+            "message_id": {"type": "string", "description": "id del mensaje, para leer uno en particular"},
+            "todo_el_hilo": {"type": "boolean", "description": "true si pidió toda la conversación"}},
+            "required": []}}}),
+        json!({"type": "function", "function": {"name": "redactar_correo",
         "description": "Abre el redactor de IureDesk con un correo nuevo para que el usuario lo revise y lo envíe. Si no hay cuerpo, se lo pide por voz y lo toma dictado. Busca solo el correo del destinatario si se da un nombre. Nunca envía.",
         "parameters": {"type": "object", "properties": {
             "para": {"type": "string", "description": "nombres o correos de los destinatarios, separados por coma"},
             "asunto": {"type": "string", "description": "asunto, si se dijo"},
             "cuerpo": {"type": "string", "description": "texto del correo solo si el usuario ya lo dijo en la instrucción; si no, vacío para dictarlo"}},
             "required": []}}})]
+}
+
+/// Un correo (o todo el hilo) listo para leerse en voz alta, y qué es («correo de Ana López de
+/// hoy a las 9:15, asunto Renta, unas 120 palabras, unos 1 minutos»).
+pub fn lectura_correo(buscar: Option<&str>, thread_id: Option<&str>, message_id: Option<&str>, todo: bool) -> Result<(String, String)> {
+    let mut a = json!({"max_chars": 200_000});
+    match (thread_id.filter(|t| !t.trim().is_empty()), message_id.filter(|t| !t.trim().is_empty()), buscar.filter(|t| !t.trim().is_empty())) {
+        (Some(t), _, _) => a["thread_id"] = json!(t),
+        (None, Some(m), _) => a["message_id"] = json!(m),
+        // el más reciente que coincida
+        (None, None, Some(q)) => {
+            let r = mcp("buscar_correo", json!({"query": q, "limit": 1}))?;
+            let r = if r.is_string() { serde_json::from_str(r.as_str().unwrap()).unwrap_or(r) } else { r };
+            let hilo = r["results"][0]["thread_id"].clone();
+            if hilo.is_null() {
+                bail!("no encontré correos con «{q}»");
+            }
+            a["thread_id"] = json!(hilo.as_str().map_or_else(|| hilo.to_string(), str::to_string));
+        }
+        (None, None, None) => bail!("falta el correo: di qué buscar"),
+    }
+    let r = mcp("leer_hilo", a)?;
+    let hilo = match r {
+        Value::String(s) => s,
+        v => v["text"].as_str().map(str::to_string).unwrap_or_else(|| v.to_string()),
+    };
+    let correos = partir_hilo(&hilo);
+    if correos.is_empty() {
+        bail!("no pude leer ese correo");
+    }
+    let elegidos: Vec<&Correo> = if todo {
+        correos.iter().collect()
+    } else {
+        // el mensaje pedido o, si no, el más reciente
+        vec![message_id.and_then(|m| correos.iter().find(|c| c.id == m)).unwrap_or_else(|| correos.last().unwrap())]
+    };
+    let hoy = Local::now().date_naive();
+    let texto: Vec<String> = elegidos
+        .iter()
+        .map(|c| format!("Correo de {}{}. Asunto: {}.\n{}", nombre_remitente(&c.de), fecha_hablada(&c.fecha, hoy), c.asunto, limpiar_cuerpo(&c.cuerpo)))
+        .collect();
+    let texto = texto.join("\n\n");
+    let palabras = texto.split_whitespace().count();
+    let c = elegidos.last().unwrap();
+    let mut d = format!("correo de {}{}, asunto «{}»", nombre_remitente(&c.de), fecha_hablada(&c.fecha, hoy), c.asunto);
+    if elegidos.len() > 1 {
+        d = format!("conversación de {} correos; el último es {d}", elegidos.len());
+    }
+    d += &format!(", unas {palabras} palabras, {}", crate::suite::duracion(palabras));
+    Ok((texto, d))
+}
+
+#[derive(Default)]
+struct Correo {
+    id: String,
+    de: String,
+    fecha: String,
+    asunto: String,
+    cuerpo: String,
+}
+
+/// El texto de `leer_hilo`: cada mensaje empieza con «--- id N · CARPETA», luego sus cabeceras
+/// («De/From:», «Fecha/Date:», «Asunto/Subject:»…), una línea vacía y el cuerpo.
+fn partir_hilo(hilo: &str) -> Vec<Correo> {
+    let mut v: Vec<Correo> = Vec::new();
+    let mut en_cuerpo = false;
+    for l in hilo.lines() {
+        if let Some(r) = l.strip_prefix("--- id ") {
+            v.push(Correo { id: r.split_whitespace().next().unwrap_or("").to_string(), ..Default::default() });
+            en_cuerpo = false;
+            continue;
+        }
+        let Some(c) = v.last_mut() else { continue };
+        if en_cuerpo {
+            c.cuerpo.push_str(l);
+            c.cuerpo.push('\n');
+        } else if l.trim().is_empty() {
+            en_cuerpo = true;
+        } else if let Some((k, val)) = l.split_once(':') {
+            let val = val.trim().to_string();
+            match k.trim() {
+                "De/From" => c.de = val,
+                "Fecha/Date" => c.fecha = val,
+                "Asunto/Subject" => c.asunto = val,
+                _ => {}
+            }
+        }
+    }
+    v
+}
+
+/// «Ana López <ana@x.mx>» → «Ana López»; «ana.lopez@x.mx» → «ana lopez».
+fn nombre_remitente(de: &str) -> String {
+    let n = de.split('<').next().unwrap_or("").trim().trim_matches('"').trim();
+    if !n.is_empty() {
+        return n.to_string();
+    }
+    de.trim_matches(['<', '>', ' ']).split('@').next().unwrap_or("alguien").replace(['.', '_', '-'], " ")
+}
+
+/// «2026-12-04T09:15:00-06:00» → « de hoy a las 9:15».
+fn fecha_hablada(f: &str, hoy: NaiveDate) -> String {
+    let Ok(t) = chrono::DateTime::parse_from_rfc3339(f) else { return String::new() };
+    let t = t.with_timezone(&Local);
+    let dia = crate::escribir::dia_hablado(t.date_naive(), hoy);
+    // «del 1 de diciembre», «de hoy»
+    let dia = dia.strip_prefix("el ").map_or_else(|| format!("de {dia}"), |r| format!("del {r}"));
+    let a_las = if t.format("%-H").to_string() == "1" { "a la" } else { "a las" };
+    format!(" {dia} {a_las} {}", t.format("%-H:%M"))
+}
+
+/// El cuerpo sin lo que no se lee: caracteres invisibles de relleno de los boletines, lo citado
+/// de correos anteriores («El … escribió:», líneas con «>») y la firma tras «-- ».
+fn limpiar_cuerpo(c: &str) -> String {
+    let c: String = c
+        .chars()
+        .filter(|ch| !matches!(ch, '\u{200B}'..='\u{200F}' | '\u{034F}' | '\u{FEFF}' | '\u{00AD}' | '\u{2060}'))
+        .map(|ch| if ch == '\u{00A0}' { ' ' } else { ch })
+        .collect();
+    let mut lineas = Vec::new();
+    for l in c.lines() {
+        let t = l.trim();
+        let cita = (t.starts_with("El ") && t.ends_with("escribió:"))
+            || (t.starts_with("On ") && t.ends_with("wrote:"))
+            || t.starts_with("-----Original Message")
+            || t.starts_with("-----Mensaje original")
+            || t.starts_with("________________________________");
+        if cita || l == "-- " || t == "--" {
+            break;
+        }
+        if t.starts_with('>') {
+            continue;
+        }
+        // líneas de puro adorno («. . .», «‌ ‌ ‌»)
+        if !t.is_empty() && !t.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        lineas.push(t);
+    }
+    crate::suite::unir_lineas(&lineas.join("\n")).trim().to_string()
 }
 
 /// Resumen hablado de una escritura, armado con lo que de verdad se va a mandar.
@@ -389,6 +538,18 @@ mod pruebas {
     }
 
     #[test]
+    fn correo_para_leer() {
+        let hilo = "--- id 1 · INBOX\nDe/From: Ana López <ana@x.mx>\nFecha/Date: 2026-12-01T10:00:00+00:00\nAsunto/Subject: Renta\n\nHola.\n\n--- id 2 · INBOX\nDe/From: <beto.ruiz@x.mx>\nFecha/Date: 2026-12-02T10:00:00+00:00\nAsunto/Subject: Re: Renta\n\nVa la renta\nde diciembre.\n\u{200C} \u{200C} \u{200C}\n. . .\n-- \nBeto\n";
+        let c = partir_hilo(hilo);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[1].id.as_str(), c[1].asunto.as_str()), ("2", "Re: Renta"));
+        assert_eq!(nombre_remitente(&c[0].de), "Ana López");
+        assert_eq!(nombre_remitente(&c[1].de), "beto ruiz");
+        assert_eq!(limpiar_cuerpo(&c[1].cuerpo), "Va la renta de diciembre.");
+        assert_eq!(limpiar_cuerpo("Sí, de acuerdo.\n\nEl lun, 1 dic 2026, Ana escribió:\n> Hola"), "Sí, de acuerdo.");
+    }
+
+    #[test]
     fn nombres_que_suenan_igual() {
         assert_eq!(fonetico("Zepeda"), fonetico("Cepeda"));
         assert_eq!(fonetico("Juan Ramón"), fonetico("juan ramon"));
@@ -428,3 +589,4 @@ mod pruebas {
         assert!(r["contacts"][0]["name"].as_str().unwrap_or("").contains("Zepeda"), "{r}");
     }
 }
+

@@ -3,6 +3,23 @@
 Versiones de IureVoz. El flujo `.github/workflows/release.yml` toma las notas de la
 sección `## vX.Y.Z` al subir la etiqueta.
 
+## v0.8.0 — 2026-12-09
+
+### Agregado
+- **Leer correos de IureDesk en voz alta**: «léeme el último correo de Ana» lo lee completo
+  (de quién, cuándo, asunto y texto), sin lo citado de correos anteriores, la firma ni el
+  relleno invisible de los boletines. Solo el último mensaje del hilo, salvo que se pida la
+  conversación. Busca y lee en una sola llamada; «¿de qué trata?» lo sigue resumiendo.
+- **Leer el escrito de IureEditor**: «léeme mi escrito» o «lo que tengo en IureEditor» toma
+  el último escrito que se abrió o guardó (o el activo al cerrar el editor), con sus cambios
+  sin guardar, que salen de los borradores del editor. Los escritos recientes de IureEditor
+  también entran en la búsqueda de archivos.
+
+### Cambiado
+- El Markdown se lee sin marcas de título, énfasis, enlaces, citas ni tablas; antes una
+  palabra en negritas se descartaba como si fuera código.
+- La duración se anuncia como «un minuto» o «unos 7 minutos».
+
 ## v0.7.0 — 2026-12-04
 
 ### Agregado
