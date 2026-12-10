@@ -3,6 +3,17 @@
 Versiones de IureVoz. El flujo `.github/workflows/release.yml` toma las notas de la
 sección `## vX.Y.Z` al subir la etiqueta.
 
+## v0.8.1 — 2026-12-10
+
+### Corregido
+- **Arranque con la sesión que dejaba de funcionar** (Linux): la entrada de autoarranque guarda
+  la ruta del ejecutable que la creó; si ese ejecutable ya no existía (por ejemplo, una
+  compilación de desarrollo borrada), IureVoz no arrancaba al iniciar el equipo aunque el
+  ajuste siguiera marcado. Ahora, al abrir, la entrada se reapunta al ejecutable actual.
+- **Registro en Claude Code con ruta vieja**: si el ejecutable registrado como servidor MCP ya
+  no existe, Ajustes lo muestra como no registrado y «Registrar en Claude Code» reemplaza el
+  registro anterior en vez de fallar porque ya existía.
+
 ## v0.8.0 — 2026-12-09
 
 ### Agregado

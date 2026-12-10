@@ -129,12 +129,23 @@ pub fn registrado_en_claude_code() -> bool {
     std::fs::read_to_string(h.join(".claude.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .is_some_and(|v| v["mcpServers"]["iurevoz"].is_object())
+        .is_some_and(|v| registro_vigente(&v))
+}
+
+/// Hay registro y su ejecutable sigue ahí. El registro guarda la ruta de quien lo hizo: si ese
+/// ejecutable se borró (una compilación de desarrollo), Claude Code falla al conectar, y aquí
+/// cuenta como no registrado para que se ofrezca registrarlo otra vez.
+fn registro_vigente(claude_json: &Value) -> bool {
+    let s = &claude_json["mcpServers"]["iurevoz"];
+    // `symlink_metadata`: el alias de WindowsApps es un punto de reanálisis, no un archivo
+    s.is_object() && s["command"].as_str().is_none_or(|c| !std::path::Path::new(c).is_absolute() || std::fs::symlink_metadata(c).is_ok())
 }
 
 /// Registra IureVoz en Claude Code con `claude mcp add`.
 pub fn registrar_en_claude_code() -> anyhow::Result<String> {
     let c = comando_claude_code()?;
+    // un registro viejo (ruta que ya no existe) haría fallar el `add` con «already exists»
+    let _ = crate::plataforma::claude().args(["mcp", "remove", "--scope", "user", "iurevoz"]).output();
     let out = crate::plataforma::claude().args(&c[1..]).output().context("no encontré el comando `claude` (Claude Code)")?;
     if !out.status.success() {
         anyhow::bail!("claude mcp add: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -152,5 +163,14 @@ mod pruebas {
         let nombres: Vec<&str> = t.as_array().unwrap().iter().filter_map(|x| x["name"].as_str()).collect();
         assert_eq!(nombres, ["decir", "preguntar_si_no", "preguntar_por_voz", "dictar"]);
         assert!(t.as_array().unwrap().iter().all(|x| x["inputSchema"]["type"] == "object"));
+    }
+
+    #[test]
+    fn registro_con_ejecutable_borrado_no_cuenta() {
+        let con = |c: &str| serde_json::json!({"mcpServers": {"iurevoz": {"command": c, "args": ["--mcp"]}}});
+        assert!(!registro_vigente(&con("/no/existe/target/release/iurevoz")));
+        assert!(registro_vigente(&con(&std::env::current_exe().unwrap().to_string_lossy())));
+        assert!(registro_vigente(&con("iurevoz"))); // por PATH: no se puede saber, se da por bueno
+        assert!(!registro_vigente(&serde_json::json!({"mcpServers": {}})));
     }
 }

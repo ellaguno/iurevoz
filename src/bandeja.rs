@@ -567,6 +567,22 @@ pub mod arranque {
         ruta().is_some_and(|r| r.exists())
     }
 
+    /// El ejecutable al que apunta la entrada (la línea `Exec=`, sin `--autoarranque`).
+    pub(super) fn exe_de(entrada: &str) -> Option<&str> {
+        let exec = entrada.lines().find_map(|l| l.strip_prefix("Exec="))?;
+        Some(exec.strip_suffix("--autoarranque").unwrap_or(exec).trim())
+    }
+
+    /// La entrada guarda la ruta del ejecutable que la creó; si ese ya no existe (una compilación
+    /// de desarrollo borrada, la app movida), la sesión no arranca nada y nadie avisa. Al abrir,
+    /// se reapunta a este ejecutable.
+    pub fn reparar() {
+        let Some(entrada) = ruta().and_then(|r| std::fs::read_to_string(r).ok()) else { return };
+        if exe_de(&entrada).is_some_and(|e| !std::path::Path::new(e).exists()) {
+            let _ = fijar(true);
+        }
+    }
+
     /// Crea o quita la entrada. Arranca sin ventana, solo con el ícono (`--autoarranque`).
     pub fn fijar(si: bool) -> anyhow::Result<()> {
         let r = ruta().ok_or_else(|| anyhow::anyhow!("no encuentro ~/.config"))?;
@@ -618,5 +634,14 @@ mod pruebas {
             let c = ((11 * 22 + 11) * 4) as usize;
             assert_eq!(i.data[c], 255);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exe_de_la_entrada_de_arranque() {
+        let e = "[Desktop Entry]\nName=IureVoz\nExec=/usr/bin/iurevoz --autoarranque\nIcon=x\n";
+        assert_eq!(arranque::exe_de(e), Some("/usr/bin/iurevoz"));
+        assert_eq!(arranque::exe_de("Exec=/ruta con espacios/iurevoz --autoarranque"), Some("/ruta con espacios/iurevoz"));
+        assert_eq!(arranque::exe_de("Name=IureVoz"), None);
     }
 }

@@ -260,6 +260,8 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             instalar_lanzador();
+            #[cfg(target_os = "linux")]
+            bandeja::arranque::reparar();
             let cfg = Config::cargar();
             if cfg.registro || std::env::var_os("IUREVOZ_LOG").is_some() {
                 abrir_registro();
