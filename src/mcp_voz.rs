@@ -168,8 +168,11 @@ mod pruebas {
     #[test]
     fn registro_con_ejecutable_borrado_no_cuenta() {
         let con = |c: &str| serde_json::json!({"mcpServers": {"iurevoz": {"command": c, "args": ["--mcp"]}}});
-        assert!(!registro_vigente(&con("/no/existe/target/release/iurevoz")));
-        assert!(registro_vigente(&con(&std::env::current_exe().unwrap().to_string_lossy())));
+        // rutas absolutas en cualquier sistema (en Windows `/no/existe` no lo es: le falta la unidad)
+        let exe = std::env::current_exe().unwrap();
+        let borrado = exe.with_file_name("iurevoz-que-no-existe");
+        assert!(!registro_vigente(&con(&borrado.to_string_lossy())));
+        assert!(registro_vigente(&con(&exe.to_string_lossy())));
         assert!(registro_vigente(&con("iurevoz"))); // por PATH: no se puede saber, se da por bueno
         assert!(!registro_vigente(&serde_json::json!({"mcpServers": {}})));
     }
